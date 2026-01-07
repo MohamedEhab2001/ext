@@ -11,8 +11,12 @@ app.use(express.json({ limit: "2mb" }));
 const client = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
 
 const DATA_PATH = "./replies_dataset.json";
-const INDEX_PATH = "./index.json"; // stores {id, original, reply, embedding}
+const INDEX_PATH = "./index.json"; 
+// index item: { id, reply, embedding }
 
+// ======================
+// Utils
+// ======================
 function cosineSim(a, b) {
   let dot = 0, na = 0, nb = 0;
   for (let i = 0; i < a.length; i++) {
@@ -31,6 +35,12 @@ async function embed(text) {
   return res.data[0].embedding;
 }
 
+function clamp(text, maxChars) {
+  if (!text) return "";
+  const t = text.trim();
+  return t.length <= maxChars ? t : t.slice(0, maxChars).trim();
+}
+
 function loadDataset() {
   return JSON.parse(fs.readFileSync(DATA_PATH, "utf8"));
 }
@@ -44,100 +54,143 @@ function saveIndex(index) {
   fs.writeFileSync(INDEX_PATH, JSON.stringify(index, null, 2), "utf8");
 }
 
-// Build embeddings once
+// ======================
+// BUILD INDEX (Replies ONLY)
+// ======================
 app.post("/build-index", async (req, res) => {
   const data = loadDataset();
 
   const index = [];
   for (let i = 0; i < data.length; i++) {
-    const row = data[i];
-    const original = row.original?.text || "";
-    const reply = row.reply?.text || "";
+    const reply = data[i]?.reply?.text?.trim();
+    if (!reply) continue;
 
-    // training "doc" for retrieval — include both
-    const doc = `Tweet: ${original}\nReply: ${reply}`.trim();
-
-    if (!original || !reply) continue;
-
-    const embedding = await embed(doc);
+    const embedding = await embed(reply);
     index.push({
-      id: `${row.reply.tweetId}`,
-      original,
+      id: data[i].reply.tweetId,
       reply,
       embedding
     });
 
-    if (i % 20 === 0) console.log("Indexed:", i);
+    if (i % 25 === 0) console.log("Indexed replies:", i);
   }
 
   saveIndex(index);
   res.json({ ok: true, count: index.length });
 });
 
-// Get top K similar examples
-function retrieveTopK(index, queryEmbedding, k = 4) {
-  const scored = index.map((item) => ({
-    item,
-    score: cosineSim(item.embedding, queryEmbedding)
-  }));
-  scored.sort((a, b) => b.score - a.score);
-  return scored.slice(0, k);
+// ======================
+// RETRIEVAL
+// ======================
+function retrieveTopK(index, queryEmbedding, k = 6) {
+  return index
+    .map(item => ({
+      item,
+      score: cosineSim(item.embedding, queryEmbedding)
+    }))
+    .sort((a, b) => b.score - a.score)
+    .slice(0, k);
 }
 
+// ======================
+// SUGGEST (PURE STYLE IMITATION)
+// ======================
 app.post("/suggest", async (req, res) => {
   const { tweetText, maxChars = 220 } = req.body;
-  if (!tweetText) return res.status(400).json({ ok: false, error: "tweetText required" });
+  if (!tweetText) {
+    return res.status(400).json({ ok: false, error: "tweetText required" });
+  }
 
   const index = loadIndex();
-  if (!index) return res.status(400).json({ ok: false, error: "Index not built. Call /build-index first." });
+  if (!index) {
+    return res.status(400).json({
+      ok: false,
+      error: "Index not built. Call /build-index first."
+    });
+  }
 
-  // Embed query
-  const qEmbed = await embed(`Tweet: ${tweetText}`);
+  // Embed tweet (query)
+  const qEmbedding = await embed(tweetText);
 
-  // Retrieve examples
-  const top = retrieveTopK(index, qEmbed, 4);
+  // Retrieve replies similar in *style & intent*
+  const top = retrieveTopK(index, qEmbedding, 6);
 
-  // Keep examples short (token optimized)
-  const examples = top.map(({ item }) => `T: ${item.original}\nR: ${item.reply}`).join("\n\n");
+  // Use ONLY replies as style anchors
+  const examples = top
+    .map(({ item }) => `- ${item.reply}`)
+    .join("\n");
 
-  const prompt = `
-You are writing Twitter replies in Mohamed's style.
+  const systemPrompt = `
+You are writing replies on X as Mohamed.
+
+You must strictly imitate Mohamed’s real replying style
+based ONLY on the provided examples.
+
+Do NOT try to increase engagement.
+Do NOT sound like an assistant, marketer, or copywriter.
+Do NOT explain anything.
+
+Write like a real human replying quickly while scrolling.
+`.trim();
+
+  const userPrompt = `
+These are REAL replies Mohamed wrote before.
+Study them carefully and imitate:
+- tone
+- sentence length
+- structure
+- when he asks questions vs when he doesn't
+
+Examples:
+${examples}
+
+Now reply to this tweet exactly as Mohamed would:
+"${tweetText}"
 
 Rules:
 - English only
-- 1–2 lines max
+- 1–2 short lines
 - <= ${maxChars} characters
-- No generic AI vibe (avoid "Great point", "I think", "As an AI")
-- Practical, founder-ish, slightly witty when fits
-- Sometimes ask 1 sharp question
-- No hard selling
+- No emojis unless examples use them
+- No filler phrases
+- Output JSON ONLY
 
-Style examples (most similar):
-${examples}
-
-Now write 2 reply options to this tweet:
-"${tweetText}"
-
-Return ONLY JSON:
-{"replyOptions":["...","..."]}
+{"reply":"..."}
 `.trim();
 
   const completion = await client.chat.completions.create({
     model: "gpt-4.1-mini",
-    messages: [{ role: "user", content: prompt }],
-    temperature: 0.8
+    messages: [
+      { role: "system", content: systemPrompt },
+      { role: "user", content: userPrompt }
+    ],
+    temperature: 0.7,
+    frequency_penalty: 0.35,
+    presence_penalty: 0.2
   });
 
-  const text = completion.choices[0].message.content || "";
-  // naive JSON parse
-  let json;
+  const raw = completion.choices[0].message.content || "";
+
+  let reply = "";
   try {
-    json = JSON.parse(text);
+    const parsed = JSON.parse(raw);
+    reply = parsed.reply || "";
   } catch {
-    json = { replyOptions: [text.slice(0, maxChars)] };
+    reply = raw;
   }
 
-  res.json({ ok: true, replyOptions: json.replyOptions || [] });
+  reply = clamp(reply, maxChars);
+
+  // Hard fallback (rare)
+  if (!reply) {
+    reply = "Execution compounds. Overthinking doesn’t.";
+  }
+
+  res.json({
+    ok: true,
+    replyOptions: [reply],
+    mode: "pure_style_rag"
+  });
 });
 
 app.listen(process.env.PORT || 5050, () => {
