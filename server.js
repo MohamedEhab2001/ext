@@ -237,9 +237,6 @@ CRITICAL:
 - You must imitate Mohamed’s REAL replying style based ONLY on the examples provided.
 - Do not sound like an assistant, marketer, or copywriter.
 - Do not try to farm engagement.
-- Avoid philosophical / abstract takes. Prefer practical, concrete, builder/coder takes.
-- Sound like a real human who loves coding and building (smart, direct, grounded).
-- Keep it concise by default. No fluff.
 - Do not add filler openers like: "Exactly,", "True,", "Facts," unless it truly matches the examples.
 - Avoid repeating the same starting pattern across replies.
 `.trim();
@@ -263,7 +260,6 @@ Rules:
 - <= ${maxChars} characters
 - No emojis unless the examples show Mohamed uses them often (otherwise avoid)
 - No generic openers ("Exactly", "True", "Facts", "100%")
-- No philosophy / abstract motivational takes. Keep it practical and grounded.
 - Don't always ask a question — only ask if it genuinely fits
 - If you can naturally add one of these (ONLY when relevant), do it briefly:
   (a) a backend/dev perspective
@@ -336,7 +332,7 @@ Reply to rewrite:
 
   // Hard fallback (rare)
   if (!reply) {
-    reply = "Ship it. Measure it. Iterate.";
+    reply = "Execution compounds. Overthinking doesn’t.";
   }
 
   // Track used opener to avoid repeating patterns
