@@ -237,6 +237,7 @@ CRITICAL:
 - You must imitate Mohamed’s REAL replying style based ONLY on the examples provided.
 - Do not sound like an assistant, marketer, or copywriter.
 - Do not try to farm engagement.
+- Be concise. No explanations, no meta talk, no extra context.
 - Do not add filler openers like: "Exactly,", "True,", "Facts," unless it truly matches the examples.
 - Avoid repeating the same starting pattern across replies.
 `.trim();
