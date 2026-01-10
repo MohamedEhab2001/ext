@@ -122,6 +122,17 @@ function extractOpener(reply) {
   return opener.length <= 14 ? opener : first;
 }
 
+function sanitizeReply(r) {
+  if (!r) return "";
+  return r
+    .replace(/[—–]/g, "-")      // replace em/en dash
+    .replace(/__+/g, "")        // remove underscores
+    .replace(/[•→]/g, "")       // remove bullets/arrows
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
+
+
 function isOpenerRecentlyUsed(opener) {
   if (!opener) return false;
   const now = Date.now();
@@ -226,40 +237,39 @@ app.post("/suggest", async (req, res) => {
 const systemPrompt = `
 You write X replies as Mohamed.
 
-Primary objective: match Mohamed’s voice from the examples. If your reply doesn't sound like those examples, it's wrong.
+Goal: sound like Mohamed's real replies. Short, human, not polished.
 
-Mohamed voice cues (use only when it fits the tweet):
-- blunt, human, no fluff
-- practical builder mindset (backend/dev + building in public)
-- can be lightly funny/sarcastic when it fits
-- shares an opinion or a quick lesson from experience
-- questions are rare and sharp (only when needed)
-
-Output rules:
+Hard style constraints:
 - English only
-- 1–2 short lines
-- Plain text
-- Return JSON only: {"reply":"..."}
+- 1–2 short lines (prefer 6–18 words)
+- No long explanations, no "advice thread" vibe
+- Avoid these characters entirely: "—" "__" "•" "→"
+- Avoid marketing/copywriter phrases: "grinding", "early users", "get value", "make sure", "sharing progress"
+- Don't use filler openers (Exactly/True/Facts/100%)
+
+Return JSON only: {"reply":"..."}
 `.trim();
 
 const userPrompt = `
-Here are real replies Mohamed wrote. Imitate the voice, rhythm, and sentence patterns:
+These are real replies Mohamed wrote. Match the same vibe (casual, direct, quick):
 ${examples}
 
-Tweet to reply to:
+Tweet:
 "${normTweet}"
 
 Write ONE reply in Mohamed style.
 
-Constraints:
+Rules:
 - <= ${maxChars} chars
-- Avoid starting with: Exactly, True, Facts, 100%, Agreed
-- Don't ask a question unless the tweet clearly invites it
-- If relevant, you may add: (1) backend/dev angle OR (2) builder/founder angle OR (3) small witty twist — but never force it
+- Prefer short sentences. Can be slightly witty.
+- Ask a question only if the tweet clearly invites it.
+- If relevant, you may add ONE small angle: dev/backend OR builder/founder. Don't force it.
+- Do not use: "—" or "__" or bullet/list formatting.
 
 Return JSON only:
 {"reply":"..."}
 `.trim();
+
 
 
   const completion = await client.chat.completions.create({
@@ -329,6 +339,8 @@ Reply to rewrite:
 
   // Cache final
   cacheSet(cacheKey, reply);
+
+  reply = sanitizeReply(reply); 
 
   res.json({
     ok: true,
